@@ -60,6 +60,7 @@ export function known(cat: string, word: string): boolean {
     if (set.has(w)) return true;
     // قبول أداة التعريف «ال» في أول الكلمة
     if (w.startsWith('ال') && set.has(w.slice(2))) return true;
+    if (set.has('ال' + w)) return true;
     return false;
 }
 

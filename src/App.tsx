@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CATS, LETTERS, ar, clock, norm, scoreRound, verdictLabel } from './logic';
+import { net, inApp } from './net';
 
-type Phase = 'setup' | 'letter' | 'handover' | 'write' | 'reveal' | 'round' | 'final';
+type Phase = 'setup' | 'room' | 'letter' | 'handover' | 'write' | 'waiting' | 'reveal' | 'round' | 'final';
 
 interface P {
     id: number;
@@ -30,11 +31,30 @@ export function App() {
     const [count, setCount] = useState(3);
     const [roundPts, setRoundPts] = useState<Record<number, number>>({});
     const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
+    const [mode, setMode] = useState<'local' | 'net'>('local');
+    const [role, setRole] = useState<'host' | 'client' | null>(null);
+    const [myId, setMyId] = useState(0);
+    const [roomName, setRoomName] = useState('غرفة محمد');
+    const [roomList, setRoomList] = useState<{ room: string; ip: string; port: number; players: number }[]>([]);
+    const [netNote, setNetNote] = useState('');
+    const [rowsIn, setRowsIn] = useState<Record<number, boolean>>({});
+    const S = useRef<any>({});
+    S.current = { mode, role, myId, players, answers, elapsed, letter, duration, round, rounds, remaining, used };
 
     const live = useRef({ phase, turn, remaining, duration, players });
     live.current = { phase, turn, remaining, duration, players };
 
     function submitTurn() {
+        if (mode === 'net') {
+            const st = S.current;
+            const words = st.answers[st.myId] || [];
+            const ms = st.duration - Math.max(0, st.remaining);
+            setElapsed((e) => ({ ...e, [st.myId]: ms }));
+            setRowsIn((r) => ({ ...r, [st.myId]: true }));
+            if (st.role === 'client') net.send({ t: 'row', id: st.myId, words, ms });
+            setPhase('waiting');
+            return;
+        }
         const { turn: t, remaining: r, duration: d, players: ps } = live.current;
         const p = ps[t];
         if (!p) return;
@@ -47,6 +67,139 @@ export function App() {
             setPhase('reveal');
         }
     }
+
+    function asPlayers(list: any[]): P[] {
+        return (list || []).map((p: any) => ({ id: Number(p.id), name: String(p.name || 'لاعب'), color: COLORS[Number(p.id) % COLORS.length] }));
+    }
+
+    function finishRound() {
+        const st = S.current;
+        const res = scoreRound({ answers: st.answers, players: st.players.map((p: P) => p.id), letter: st.letter, flagged: {}, used: st.used, elapsed: st.elapsed });
+        setRoundPts(res.pts);
+        net.send({ t: 'reveal', answers: st.answers, elapsed: st.elapsed });
+        setPhase('reveal');
+    }
+
+    async function createRoom() {
+        setNetNote('');
+        try {
+            const r = await net.host(roomName);
+            net.myId = '0';
+            setRole('host');
+            setMyId(0);
+            setPlayers([{ id: 0, name: roomName || 'لاعب ١', color: COLORS[0] }]);
+            setNetNote(inApp() ? `الغرفة شغالة · ${r.ip || ''}` : 'وضع تجربة على نفس الجهاز');
+            setPhase('room');
+        } catch (e: any) {
+            setNetNote('مش قادر أعمل غرفة: ' + String(e?.message || e));
+        }
+    }
+
+    async function findRooms() {
+        setNetNote('بندوّر…');
+        try {
+            const list = await net.discover(4000);
+            setRoomList(list);
+            setNetNote(list.length ? '' : 'مفيش غرف ظاهرة — اتأكد إن صاحب الغرفة فاتح اللعبة على نفس الشبكة');
+        } catch (e: any) {
+            setNetNote('مش قادر أدوّر: ' + String(e?.message || e));
+        }
+    }
+
+    async function joinRoom(r: { ip: string; port: number; room: string }) {
+        try {
+            setRole('client');
+            await net.join(r.ip, r.port);
+            net.send({ t: 'hi', name: roomName || 'لاعب' });
+            setNetNote('داخل الغرفة…');
+        } catch (e: any) {
+            setNetNote('مش قادر أدخل: ' + String(e?.message || e));
+        }
+    }
+
+    function startNetRound(nextRound: number) {
+        const pool = LETTERS.filter((l) => l !== letter);
+        const l = pool[Math.floor(Math.random() * pool.length)];
+        const blank: Record<number, string[]> = {};
+        players.forEach((p) => (blank[p.id] = blankRow()));
+        setLetter(l);
+        setAnswers(blank);
+        setElapsed({});
+        setFlagged({});
+        setRowsIn({});
+        setRemaining(duration);
+        setRound(nextRound);
+        setTurn(Math.max(0, players.findIndex((p) => p.id === myId)));
+        net.send({ t: 'round', letter: l, duration, round: nextRound, rounds, players: players.map((p) => ({ id: p.id, name: p.name })) });
+        setPhase('write');
+    }
+
+    useEffect(() => {
+        const off = net.on((m: any) => {
+            const st = S.current;
+            if (m.t === 'hi' && st.role === 'host') {
+                const id = st.players.length;
+                const next = [...st.players, { id, name: String(m.name || 'لاعب'), color: COLORS[id % COLORS.length] }];
+                setPlayers(next);
+                net.send({ t: 'room', players: next.map((p: P) => ({ id: p.id, name: p.name })), you: id });
+                setNetNote(`${m.name} دخل الغرفة`);
+            }
+            if (m.t === 'room' && st.role === 'client') {
+                setPlayers(asPlayers(m.players));
+                if (typeof m.you === 'number') setMyId(Number(m.you));
+                setPhase('room');
+            }
+            if (m.t === 'round') {
+                const list = asPlayers(m.players);
+                setPlayers(list);
+                setLetter(String(m.letter));
+                setDuration(Number(m.duration));
+                setRound(Number(m.round));
+                setRounds(Number(m.rounds));
+                const blank: Record<number, string[]> = {};
+                list.forEach((p) => (blank[p.id] = blankRow()));
+                setAnswers(blank);
+                setElapsed({});
+                setFlagged({});
+                setRowsIn({});
+                setRemaining(Number(m.duration));
+                setTurn(Math.max(0, list.findIndex((p) => p.id === st.myId)));
+                setPhase('write');
+            }
+            if (m.t === 'row' && st.role === 'host') {
+                setAnswers((a) => ({ ...a, [m.id]: m.words }));
+                setElapsed((e) => ({ ...e, [m.id]: Number(m.ms || 0) }));
+                setRowsIn((r) => ({ ...r, [m.id]: true }));
+            }
+            if (m.t === 'reveal') {
+                setAnswers(m.answers || {});
+                setElapsed(m.elapsed || {});
+                setPhase('reveal');
+            }
+            if (m.t === 'roundpts') {
+                setScores(m.scores || {});
+                setRoundPts(m.roundPts || {});
+                setRound(Number(m.round));
+                setPhase('round');
+            }
+            if (m.t === 'final') {
+                setScores(m.scores || {});
+                setRoundPts(m.roundPts || {});
+                setPhase('final');
+            }
+        });
+        return off;
+    }, []);
+
+    useEffect(() => {
+        if (mode !== 'net' || role !== 'host' || phase !== 'waiting') return;
+        const ids = players.map((p) => p.id);
+        if (!ids.length) return;
+        if (ids.every((id) => rowsIn[id])) {
+            const t = setTimeout(finishRound, 80);
+            return () => clearTimeout(t);
+        }
+    }, [rowsIn, phase, mode, role, players]);
 
     useEffect(() => {
         if (phase !== 'write') return;
@@ -111,10 +264,21 @@ export function App() {
             u[p.id] = [...set];
         });
         setUsed(u);
-        setPhase(round + 1 >= rounds ? 'final' : 'round');
+        const last = round + 1 >= rounds;
+        if (mode === 'net') {
+            net.send(last ? { t: 'final', scores: next, roundPts: result.pts } : { t: 'roundpts', scores: next, roundPts: result.pts, round: round + 1 });
+        }
+        setPhase(last ? 'final' : 'round');
     }
 
     function reset() {
+        if (mode === 'net') {
+            setScores({});
+            setRoundPts({});
+            setRound(0);
+            setPhase('room');
+            return;
+        }
         setScores({});
         setUsed({});
         setRound(0);
@@ -141,8 +305,44 @@ export function App() {
                     <div className="k-sub">كشكول · من ٢ لـ٦ على موبايل واحد</div>
                 </div>
 
-                <div className="k-sec">اللاعبين</div>
-                <div className="k-names">
+                <div className="k-secrow">
+                    <div className="k-sec">الطريقة</div>
+                    <div className="k-seg">
+                        <button className={'k-segb' + (mode === 'local' ? ' on' : '')} onClick={() => { setMode('local'); net.stop(); setRole(null); setPhase('setup'); }}>
+                            موبايل واحد
+                        </button>
+                        <button className={'k-segb' + (mode === 'net' ? ' on' : '')} onClick={() => setMode('net')}>
+                            هوت سبوت
+                        </button>
+                    </div>
+                </div>
+
+                {mode === 'net' ? (
+                    <div className="k-names">
+                        <div className="k-namerow">
+                            <span className="k-dot" style={{ background: COLORS[0] }} />
+                            <input className="k-nameinput" value={roomName} maxLength={16} onChange={(e) => setRoomName(e.target.value)} placeholder="اسمك أو اسم الغرفة" />
+                        </div>
+                        <div className="k-seg" style={{ marginRight: 0 }}>
+                            <button className="k-segb on" onClick={createRoom}>اعمل غرفة</button>
+                            <button className="k-segb" onClick={findRooms}>دوّر على غرفة</button>
+                        </div>
+                        {roomList.length ? (
+                            <div className="k-names">
+                                {roomList.map((r, i) => (
+                                    <button className="k-add" key={i} onClick={() => joinRoom(r)}>
+                                        {r.room} · {ar(r.players)} لاعبين
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+                        {netNote ? <div className="k-rules">{netNote}</div> : null}
+                        {!inApp() ? <div className="k-rules">الهوت سبوت بيشتغل جوه التطبيق بس — في المتصفح ده وضع تجربة.</div> : null}
+                    </div>
+                ) : null}
+
+                {mode === 'local' ? <div className="k-sec">اللاعبين</div> : null}
+                {mode === 'local' ? <div className="k-names">
                     {players.map((p) => (
                         <div className="k-namerow" key={p.id}>
                             <span className="k-dot" style={{ background: p.color }} />
@@ -159,8 +359,8 @@ export function App() {
                             ) : null}
                         </div>
                     ))}
-                </div>
-                {players.length < 6 ? (
+                </div> : null}
+                {mode === 'local' && players.length < 6 ? (
                     <button className="k-add" onClick={addPlayer}>
                         + ضيف لاعب
                     </button>
@@ -190,9 +390,57 @@ export function App() {
                 <div className="k-catsline">الخانات: {CATS.join(' · ')}</div>
                 <div className="k-rules">متفردة ١٠ · مكررة ٥ · غلط ٠ · خانة كاملة +١٠ · أسرع واحد +٥</div>
 
-                <button className="k-btn k-btn-big" onClick={() => { setRound(0); setScores({}); setUsed({}); startRound(); }}>
-                    يلا نبدأ
+                {mode === 'local' ? (
+                    <button className="k-btn k-btn-big" onClick={() => { setRound(0); setScores({}); setUsed({}); startRound(); }}>
+                        يلا نبدأ
+                    </button>
+                ) : null}
+            </div>
+        );
+    } else if (phase === 'room') {
+        body = (
+            <div className="k-setup">
+                <div className="k-brand">
+                    <div className="k-logo">{role === 'host' ? 'الغرفة' : 'استنى صاحب الغرفة'}</div>
+                    <div className="k-sub">{roomName}</div>
+                </div>
+                <div className="k-sec">اللاعبين ({ar(players.length)})</div>
+                <div className="k-names">
+                    {players.map((p) => (
+                        <div className="k-namerow" key={p.id}>
+                            <span className="k-dot" style={{ background: p.color }} />
+                            <span className="k-nameinput" style={{ paddingTop: 2 }}>{p.name}</span>
+                        </div>
+                    ))}
+                </div>
+                {netNote ? <div className="k-rules">{netNote}</div> : null}
+                <div className="k-rules">{role === 'host' ? 'خلي الباقي يدخلوا من «دوّر على غرفة»' : 'لما الكل يدخل، صاحب الغرفة بيبدأ'}</div>
+                {role === 'host' ? (
+                    <button className="k-btn k-btn-big" disabled={players.length < 2} onClick={() => { setRound(0); setScores({}); setUsed({}); startNetRound(0); }}>
+                        {players.length < 2 ? 'مستنيين لاعب تاني' : 'يلا نبدأ'}
+                    </button>
+                ) : null}
+                <button className="k-add" onClick={() => { net.stop(); setRole(null); setPhase('setup'); }}>
+                    خروج
                 </button>
+            </div>
+        );
+    } else if (phase === 'waiting') {
+        body = (
+            <div className="k-setup">
+                <div className="k-brand">
+                    <div className="k-logo">تم التسليم</div>
+                    <div className="k-sub">مستنيين باقي اللاعبين…</div>
+                </div>
+                <div className="k-names">
+                    {players.map((p) => (
+                        <div className="k-namerow" key={p.id}>
+                            <span className="k-dot" style={{ background: rowsIn[p.id] ? '#2f7d5a' : '#ded2b4' }} />
+                            <span className="k-nameinput" style={{ paddingTop: 2 }}>{p.name}</span>
+                            <span className="k-sec">{rowsIn[p.id] ? 'سلّم' : 'لسه'}</span>
+                        </div>
+                    ))}
+                </div>
             </div>
         );
     } else if (phase === 'letter') {
@@ -355,9 +603,13 @@ export function App() {
                     <div className="k-prog">
                         فاضل {ar(Math.max(0, rounds - round - 1))} لفات
                     </div>
-                    <button className="k-btn" onClick={() => { setRound(round + 1); startRound(); }}>
-                        اللفة الجاية
-                    </button>
+                    {mode === 'net' && role !== 'host' ? (
+                        <div className="k-prog">مستنيين صاحب الغرفة يبدأ اللفة الجاية</div>
+                    ) : (
+                        <button className="k-btn" onClick={() => { if (mode === 'net') startNetRound(round + 1); else { setRound(round + 1); startRound(); } }}>
+                            اللفة الجاية
+                        </button>
+                    )}
                 </footer>
             </div>
         );

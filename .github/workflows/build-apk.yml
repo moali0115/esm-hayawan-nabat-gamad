@@ -64,8 +64,8 @@ jobs:
       - name: Publish APK as a release asset
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v0.1.0
-          name: اسم حيوان نبات جماد v0.1.0
-          body: "النسخة الأولى: اللعبة كاملة على موبايل واحد (٧ خانات، ٣-٥-٧ لفات، تصحيح ونقاط). الهوت سبوت في النسخة اللي بعدها."
+          tag_name: v0.2.0
+          name: اسم حيوان نبات جماد v0.2.0
+          body: "النسخة ٠.٢: اللعبة على موبايل واحد + غرفة هوت سبوت (اعمل غرفة / دوّر على غرفة) — ٢ لـ٦ لاعبين على نفس الشبكة."
           files: android/app/build/outputs/apk/debug/app-debug.apk
           draft: false

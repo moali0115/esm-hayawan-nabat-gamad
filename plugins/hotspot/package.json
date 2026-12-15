@@ -1,0 +1,19 @@
+{
+  "name": "@esm-hayawan/hotspot",
+  "version": "1.0.0",
+  "description": "Local hotspot transport for اسم حيوان نبات جماد: room discovery over UDP, messages over TCP.",
+  "main": "index.js",
+  "files": [
+    "android/src/main/",
+    "android/build.gradle",
+    "index.js"
+  ],
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=5.0.0"
+  }
+}

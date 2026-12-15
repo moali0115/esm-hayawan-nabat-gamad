@@ -1,0 +1,6 @@
+{
+  "appId": "com.moali0115.esmhayawan",
+  "appName": "اسم حيوان نبات جماد",
+  "webDir": "www",
+  "server": { "androidScheme": "https" }
+}

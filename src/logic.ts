@@ -1,123 +1,90 @@
-// قواعد اللعبة — دوال نقيّة من غير واجهة
+import { CATS, known, norm } from './words';
+export { CATS, norm };
 
-export const CATS = ['اسم', 'حيوان', 'نبات', 'جماد', 'بلاد', 'أكلة', 'مهنة'] as const;
-export const LETTERS = ['ا', 'ب', 'ت', 'ث', 'ج', 'ح', 'خ', 'د', 'ذ', 'ر', 'ز', 'س', 'ش', 'ص', 'ض', 'ط', 'ظ', 'ع', 'غ', 'ف', 'ق', 'ك', 'ل', 'م', 'ن', 'ه', 'و', 'ي'];
+export const LETTERS = 'ابتثجحخدذرزسشصضطظعغفقكلمنهوي'.split('');
 
 export const ar = (v: number | string) => String(v).replace(/[0-9]/g, (d) => '٠١٢٣٤٥٦٧٨٩'[+d]);
 
-export const norm = (s: string) =>
-  s
-    .trim()
-    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/\s+/g, ' ');
+export const clock = (s: number) => {
+    const m = Math.floor(Math.max(0, s) / 60);
+    const r = Math.max(0, s) % 60;
+    return `${ar(m)}:${ar(String(r).padStart(2, '0'))}`;
+};
 
-export type Verdict = 'ok' | 'shared' | 'empty' | 'letter' | 'repeat' | 'wrong';
+export type Verdict = 'ok' | 'shared' | 'empty' | 'letter' | 'repeat' | 'unknown';
 
-export interface WordOut {
-  verdict: Verdict;
-  points: number;
+export interface RowIn {
+    id: number;
+    name: string;
+    words: string[];
+    done: boolean;
+    ms: number;
 }
 
-export interface RoundOut {
-  words: Record<string, WordOut>;
-  pts: Record<number, number>;
-  base: Record<number, number>;
-  bonus: Record<number, { full: boolean; speed: boolean }>;
+export interface JudgedWord {
+    word: string;
+    verdict: Verdict;
+    pts: number;
 }
 
-const key = (pid: number, ci: number) => `${pid}:${ci}`;
+export interface JudgedRow {
+    id: number;
+    name: string;
+    words: JudgedWord[];
+    total: number;
+}
 
-export function scoreRound(args: {
-  answers: Record<number, string[]>;
-  players: number[];
-  letter: string;
-  flagged: Record<string, boolean>;
-  used: Record<number, string[]>;
-  elapsed: Record<number, number>;
-}): RoundOut {
-  const { answers, players, letter, flagged, used, elapsed } = args;
-  const words: Record<string, WordOut> = {};
+export interface Judgement {
+    rows: JudgedRow[];
+    best: number;
+}
 
-  // عدّ الكلمات المتكررة بين اللاعبين في نفس الخانة
-  const counts: Record<string, number> = {};
-  for (const pid of players) {
-    const row = answers[pid] || [];
-    CATS.forEach((_, ci) => {
-      const n = norm(row[ci] || '');
-      if (!n) return;
-      const k = `${ci}|${n}`;
-      counts[k] = (counts[k] || 0) + 1;
+const PTS: Record<Verdict, number> = { ok: 10, shared: 5, empty: 0, letter: 0, repeat: 0, unknown: 0 };
+
+// الكمبيوتر هو الحكم: الحرف، التكرار، الفراغ، وقاموس كل خانة.
+export function judge(rows: RowIn[], letter: string): Judgement {
+    const L = norm(letter);
+    const seen: Record<number, Set<string>> = {};
+    const counts: Record<string, number> = {};
+
+    rows.forEach((r) => {
+        seen[r.id] = new Set();
+        r.words.forEach((w, ci) => {
+            const n = norm(w);
+            if (!n) return;
+            if (n[0] !== L) return;
+            if (!known(CATS[ci], w)) return;
+            if (seen[r.id].has(n)) return;
+            seen[r.id].add(n);
+            const key = `${ci}:${n}`;
+            counts[key] = (counts[key] || 0) + 1;
+        });
     });
-  }
 
-  const base: Record<number, number> = {};
-  for (const pid of players) {
-    const row = answers[pid] || [];
-    const history = new Set((used[pid] || []).map(norm));
-    let sum = 0;
-    CATS.forEach((_, ci) => {
-      const raw = (row[ci] || '').trim();
-      const n = norm(raw);
-      let verdict: Verdict;
-      let points = 0;
-      if (!n) verdict = 'empty';
-      else if (n[0] !== letter) verdict = 'letter';
-      else if (history.has(n)) verdict = 'repeat';
-      else if (flagged[key(pid, ci)]) verdict = 'wrong';
-      else if ((counts[`${ci}|${n}`] || 0) > 1) {
-        verdict = 'shared';
-        points = 5;
-      } else {
-        verdict = 'ok';
-        points = 10;
-      }
-      sum += points;
-      words[key(pid, ci)] = { verdict, points };
+    const out: JudgedRow[] = rows.map((r) => {
+        const mine = new Set<string>();
+        const words: JudgedWord[] = r.words.map((w, ci) => {
+            const n = norm(w);
+            if (!n) return { word: '', verdict: 'empty', pts: 0 };
+            if (n[0] !== L) return { word: w, verdict: 'letter', pts: 0 };
+            if (mine.has(n)) return { word: w, verdict: 'repeat', pts: 0 };
+            mine.add(n);
+            if (!known(CATS[ci], w)) return { word: w, verdict: 'unknown', pts: 0 };
+            const verdict: Verdict = (counts[`${ci}:${n}`] || 0) > 1 ? 'shared' : 'ok';
+            return { word: w, verdict, pts: PTS[verdict] };
+        });
+        return { id: r.id, name: r.name, words, total: words.reduce((a, x) => a + x.pts, 0) };
     });
-    base[pid] = sum;
-  }
 
-  // بونص الخانة الكاملة، وبونص السرعة لأسرع واحد سلّم وكل خاناته سليمة
-  const full: Record<number, boolean> = {};
-  for (const pid of players) {
-    full[pid] = CATS.every((_, ci) => {
-      const w = words[key(pid, ci)];
-      return w && (w.verdict === 'ok' || w.verdict === 'shared');
-    });
-  }
-  const sweepers = players.filter((pid) => full[pid]);
-  let fastest: number | null = null;
-  for (const pid of sweepers) {
-    if (fastest === null || (elapsed[pid] ?? 1e9) < (elapsed[fastest] ?? 1e9)) fastest = pid;
-  }
-
-  const pts: Record<number, number> = {};
-  const bonus: Record<number, { full: boolean; speed: boolean }> = {};
-  for (const pid of players) {
-    const isSpeed = fastest === pid;
-    const b = (full[pid] ? 10 : 0) + (isSpeed ? 5 : 0);
-    pts[pid] = base[pid] + b;
-    bonus[pid] = { full: !!full[pid], speed: isSpeed };
-  }
-
-  return { words, pts, base, bonus };
+    const best = out.reduce((a, r) => Math.max(a, r.total), 0);
+    return { rows: out, best };
 }
 
 export const verdictLabel: Record<Verdict, string> = {
-  ok: 'متفردة',
-  shared: 'مكررة',
-  empty: 'فاضية',
-  letter: 'مش على الحرف',
-  repeat: 'استخدمتها قبل كده',
-  wrong: 'غلط',
+    ok: 'صح',
+    shared: 'مكررة',
+    empty: '',
+    letter: 'حرف غلط',
+    repeat: 'مكررة منك',
+    unknown: 'مش معروفة',
 };
-
-export function clock(sec: number) {
-  const s = Math.max(0, sec);
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${ar(m)}:${ar(String(r).padStart(2, '0'))}`;
-}
